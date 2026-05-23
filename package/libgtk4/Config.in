@@ -78,11 +78,15 @@ config BR2_PACKAGE_LIBGTK4_WAYLAND
 comment "X11 GDK backend needs an OpenGL provider"
 	depends on !BR2_PACKAGE_HAS_LIBGL
 
+comment "X11 GDK backend needs locale"
+	depends on !BR2_ENABLE_LOCALE
+
 config BR2_PACKAGE_LIBGTK4_X11
 	bool "X11 GDK backend"
 	default y
 	depends on BR2_PACKAGE_XORG7
 	depends on BR2_PACKAGE_HAS_LIBGL
+	depends on BR2_ENABLE_LOCALE # fontconfig
 	select BR2_PACKAGE_FONTCONFIG
 	select BR2_PACKAGE_XLIB_LIBX11
 	select BR2_PACKAGE_XLIB_LIBXCURSOR
