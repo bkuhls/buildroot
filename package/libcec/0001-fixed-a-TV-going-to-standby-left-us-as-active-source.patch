@@ -1,0 +1,42 @@
+From 52add11f4a3d2986687fdfce8f0674b1663d04f2 Mon Sep 17 00:00:00 2001
+From: Dom Cobley <popcornmix@gmail.com>
+Date: Sat, 17 Oct 2026 12:51:17 +0000
+Subject: [PATCH] fixed: a TV going to standby left us as active source
+
+After a TV powered off, a Panasonic TV's follow-up vendor command made
+the VL handler re-broadcast active source, and the HPD bounce as the TV
+and AVR went to standby made SetDevicePhysicalAddress() reactivate the
+source. That sent a system audio mode request and image view on, which
+powered the AVR and TV back on.
+
+Mark our devices as inactive source when a standby addressed to them,
+or broadcast, is received.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Bernd Kuhls <bernd@kuhls.net>
+---
+ src/libcec/implementations/CECCommandHandler.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/libcec/implementations/CECCommandHandler.cpp b/src/libcec/implementations/CECCommandHandler.cpp
+index f7ce92c6..2e43099a 100644
+--- a/src/libcec/implementations/CECCommandHandler.cpp
++++ b/src/libcec/implementations/CECCommandHandler.cpp
+@@ -720,6 +720,14 @@ int CCECCommandHandler::HandleStandby(const cec_command &command)
+   if (device)
+     device->SetPowerStatus(CEC_POWER_STATUS_STANDBY);
+ 
++  CECDEVICEVEC devices;
++  m_processor->GetDevices()->GetByLogicalAddresses(devices, m_processor->GetLogicalAddresses());
++  for (CECDEVICEVEC::iterator it = devices.begin(); it != devices.end(); it++)
++  {
++    if (command.destination == CECDEVICE_BROADCAST || (*it)->GetLogicalAddress() == command.destination)
++      (*it)->MarkAsInactiveSource();
++  }
++
+   return COMMAND_HANDLED;
+ }
+ 
+-- 
+2.47.3
+

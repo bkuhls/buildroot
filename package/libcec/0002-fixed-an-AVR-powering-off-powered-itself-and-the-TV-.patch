@@ -1,0 +1,49 @@
+From a43de483b17698e02749e819cbd2031b418aa62e Mon Sep 17 00:00:00 2001
+From: Dom Cobley <popcornmix@gmail.com>
+Date: Sat, 17 Oct 2026 13:19:14 +0000
+Subject: [PATCH] fixed: an AVR powering off powered itself and the TV back on
+
+A Yamaha AVR sends no standby when powered off, but bounces HPD, so the
+same physical address is reported again. SetDevicePhysicalAddress()
+then reactivated the active source, sending a system audio mode request
+and image view on.
+
+Only deactivate and reactivate the source when the address changed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Bernd Kuhls <bernd@kuhls.net>
+---
+ src/libcec/CECClient.cpp | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/src/libcec/CECClient.cpp b/src/libcec/CECClient.cpp
+index 989528d9..c2c4f418 100644
+--- a/src/libcec/CECClient.cpp
++++ b/src/libcec/CECClient.cpp
+@@ -1601,13 +1601,17 @@ bool CCECClient::SetDevicePhysicalAddress(const uint16_t iPhysicalAddress)
+   m_processor->GetDevices()->GetByLogicalAddresses(devices, m_configuration.logicalAddresses);
+   for (CECDEVICEVEC::iterator it = devices.begin(); it != devices.end(); it++)
+   {
+-    // if this device was the active source, reactivate it afterwards
+-    if ((*it)->IsActiveSource())
+-      reactivateSource = (*it)->GetLogicalAddress();
++    // an HPD bounce reports the same address again, e.g. when an AVR in the chain powers off
++    if ((*it)->GetCurrentPhysicalAddress() != iPhysicalAddress)
++    {
++      // if this device was the active source, reactivate it afterwards
++      if ((*it)->IsActiveSource())
++        reactivateSource = (*it)->GetLogicalAddress();
+ 
+-    // mark the device as inactive source
+-    if (IsInitialised())
+-      (*it)->MarkAsInactiveSource();
++      // mark the device as inactive source
++      if (IsInitialised())
++        (*it)->MarkAsInactiveSource();
++    }
+ 
+     // set the new physical address
+     (*it)->SetPhysicalAddress(iPhysicalAddress);
+-- 
+2.47.3
+

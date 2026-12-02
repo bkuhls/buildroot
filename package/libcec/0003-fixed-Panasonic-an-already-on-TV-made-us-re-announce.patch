@@ -1,0 +1,41 @@
+From 5eaefc112193d5d32b0c12d3d0603a77f7d74844 Mon Sep 17 00:00:00 2001
+From: Dom Cobley <popcornmix@gmail.com>
+Date: Sat, 17 Oct 2026 13:26:39 +0000
+Subject: [PATCH] fixed: Panasonic - an already-on TV made us re-announce
+ active source
+
+A Panasonic TV sends its 06 05 vendor command whenever HPD bounces, not
+only when it powers up. Re-broadcasting active source in reply woke an
+AVR that had just been powered off.
+
+Only re-broadcast it when the TV was not already on.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Bernd Kuhls <bernd@kuhls.net>
+---
+ src/libcec/implementations/VLCommandHandler.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/libcec/implementations/VLCommandHandler.cpp b/src/libcec/implementations/VLCommandHandler.cpp
+index c741c868..73bbfc1e 100644
+--- a/src/libcec/implementations/VLCommandHandler.cpp
++++ b/src/libcec/implementations/VLCommandHandler.cpp
+@@ -125,11 +125,14 @@ int CVLCommandHandler::HandleDeviceVendorCommandWithId(const cec_command &comman
+         if (m_iPowerUpEventReceived == 0)
+           m_iPowerUpEventReceived = GetTimeMs();
+       }
++      // the TV also sends this while already on, e.g. after an HPD bounce
++      bool bWasOn = m_processor->GetTV()->GetCurrentPowerStatus() == CEC_POWER_STATUS_ON;
++
+       // mark the TV as powered on
+       m_processor->GetTV()->SetPowerStatus(CEC_POWER_STATUS_ON);
+ 
+       CCECBusDevice* dev = m_processor->GetPrimaryDevice();
+-      if (dev && dev->IsActiveSource())
++      if (!bWasOn && dev && dev->IsActiveSource())
+         dev->TransmitActiveSource(false);
+ 
+       return COMMAND_HANDLED;
+-- 
+2.47.3
+
