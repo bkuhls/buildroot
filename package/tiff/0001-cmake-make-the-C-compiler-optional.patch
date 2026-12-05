@@ -1,0 +1,318 @@
+From ca78401bd1d32508fbdac69b4713c579c95feb20 Mon Sep 17 00:00:00 2001
+From: Roger Leigh <rleigh@codelibre.net>
+Date: Fri, 4 Dec 2026 09:52:26 +0000
+Subject: [PATCH] cmake: make the C++ compiler optional
+
+project() declared LANGUAGES C CXX, so a C++ compiler was required even
+with -Dtiff-cxx=OFF, although libtiff is a C library.  The Autotools
+build has --disable-cxx.
+
+Declare only C, detect a C++ compiler with check_language(CXX), and
+enable C++ only when something needs it:
+
+- tiff-cxx (libtiffxx), which now defaults to ON only when a C++
+  compiler is found;
+- the unit tests, once Google Test has been found (finding it does not
+  need C++); unit-tests=ON requires both;
+- cxx-compat-mode;
+- a static libLerc, which is C++ and needs the C++ linker.
+
+Commit e6f3d6018 set LINKER_LANGUAGE CXX on every C executable, so that
+a static libLerc linked with the C++ runtime.  Remove those 97
+overrides.  Instead, FindLERC creates LERC::LERC as a STATIC IMPORTED
+target with IMPORTED_LINK_INTERFACE_LANGUAGES CXX when libLerc is a
+static archive, so CMake selects the C++ linker for just the targets
+that link it.  (CMake ignores that property on UNKNOWN imported
+targets.)  Targets with C++ sources get the C++ linker implicitly.
+
+On MSVC, only edit CMAKE_CXX_FLAGS once C++ is enabled: setting it as a
+normal variable earlier would hide the defaults (such as /EHsc) that
+enable_language(CXX) creates.
+
+The downstream test projects declare LANGUAGES C and no longer force
+the C++ linker, so they also check that a C-only project can use
+libtiff.
+
+Assisted-by: Claude Code (claude-opus-5-5)
+
+Upstream: https://gitlab.com/libtiff/libtiff/-/commit/ca78401bd1d32508fbdac69b4713c579c95feb20
+
+[Bernd: backported to 4.7.2]
+Signed-off-by: Bernd Kuhls <bernd@kuhls.net>
+---
+ CMakeLists.txt                            | 36 +++++++++---
+ build/test_cmake/CMakeLists.txt           |  3 +-
+ build/test_cmake_no_target/CMakeLists.txt |  3 +-
+ cmake/CXXLibrary.cmake                    | 14 ++++-
+ cmake/CompilerChecks.cmake                | 10 +++-
+ cmake/FindLERC.cmake                      | 24 +++++++-
+ cmake/LERCCodec.cmake                     |  9 +++
+ contrib/addtiffo/CMakeLists.txt           |  1 -
+ contrib/dbs/CMakeLists.txt                |  4 --
+ contrib/iptcutil/CMakeLists.txt           |  1 -
+ test/CMakeLists.txt                       | 68 -----------------------
+ tools/CMakeLists.txt                      | 22 --------
+ 12 files changed, 85 insertions(+), 110 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 660b8198..fce14303 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -45,7 +45,13 @@ message(STATUS "Building tiff version ${LIBTIFF_VERSION_FULL}")
+ set(CMAKE_C_STANDARD 99)
+ project(tiff
+         VERSION "${LIBTIFF_VERSION}"
+-        LANGUAGES C CXX)
++        LANGUAGES C)
++
++# C++ is optional: it is enabled below only for the libtiffxx stream API,
++# the Google Test unit tests, cxx-compat-mode, or a static C++ dependency
++# (LERC).  Detect whether a usable C++ compiler exists without requiring one.
++include(CheckLanguage)
++check_language(CXX)
+ 
+ if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+   # libtiff is being included as a subproject of some other project.
+@@ -206,7 +220,11 @@ message(STATUS "")
+ message(STATUS "  Installation directory:             ${prefix}")
+ message(STATUS "  Documentation directory:            ${LIBTIFF_DOCDIR}")
+ message(STATUS "  C compiler:                         ${CMAKE_C_COMPILER}")
+-message(STATUS "  C++ compiler:                       ${CMAKE_CXX_COMPILER}")
++if(CMAKE_CXX_COMPILER_LOADED)
++  message(STATUS "  C++ compiler:                       ${CMAKE_CXX_COMPILER}")
++else()
++  message(STATUS "  C++ compiler:                       (not used)")
++endif()
+ message(STATUS "  Build shared libraries:             ${BUILD_SHARED_LIBS}")
+ if(APPLE)
+   message(STATUS "  Build MacOS framework:              ${tiff-framework}")
+diff --git a/cmake/CXXLibrary.cmake b/cmake/CXXLibrary.cmake
+index 3491c4c4..755e6b42 100644
+--- a/cmake/CXXLibrary.cmake
++++ b/cmake/CXXLibrary.cmake
+@@ -24,9 +24,21 @@
+ # OF THIS SOFTWARE.
+ 
+ # C++ support
+-option(tiff-cxx "Enable C++ stream API building (requires C++ compiler)" ON)
++# Default to ON when a C++ compiler is available (CMAKE_CXX_COMPILER is set
++# by check_language(CXX) in the top-level CMakeLists.txt).
++if(CMAKE_CXX_COMPILER)
++    set(TIFF_CXX_DEFAULT ON)
++else()
++    set(TIFF_CXX_DEFAULT OFF)
++endif()
++option(tiff-cxx "Enable C++ stream API building (requires C++ compiler)" ${TIFF_CXX_DEFAULT})
++unset(TIFF_CXX_DEFAULT)
+ set(CXX_SUPPORT FALSE)
+ if (tiff-cxx)
++    if(NOT CMAKE_CXX_COMPILER)
++        message(FATAL_ERROR "tiff-cxx=ON but no C++ compiler was found; "
++            "set CMAKE_CXX_COMPILER, or configure with -Dtiff-cxx=OFF")
++    endif()
+     enable_language(CXX)
+     set(CXX_SUPPORT TRUE)
+ endif()
+diff --git a/cmake/CompilerChecks.cmake b/cmake/CompilerChecks.cmake
+index 8d647bb2..624320e3 100644
+--- a/cmake/CompilerChecks.cmake
++++ b/cmake/CompilerChecks.cmake
+@@ -60,6 +60,9 @@ option(cxx-compat-warnings "Enable C++ compatibility warnings for C code" OFF)
+ # Note: This changes the language semantics and may break valid C code
+ # that relies on C-specific behavior.
+ option(cxx-compat-mode "Compile C files as C++ for compatibility checking" OFF)
++if(cxx-compat-mode)
++    enable_language(CXX)
++endif()
+ 
+ # Check if the compiler supports each of the following additional
+ # flags, and enable them if supported.  This greatly improves the
+@@ -147,7 +150,12 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR
+ elseif(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+     # Remove default /W3 from CMake's default flags to avoid D9025 warning
+     string(REGEX REPLACE "/W[0-4]" "" CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
+-    string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
++    # Only touch CMAKE_CXX_FLAGS if C++ is already enabled: setting it as a
++    # normal variable before enable_language(CXX) would hide the cache
++    # defaults (such as /EHsc) that enable_language() creates.
++    if(CMAKE_CXX_COMPILER_LOADED)
++        string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
++    endif()
+ 
+     set(test_flags
+             # Suppress warnings from system headers (MSVC 16.10+)
+diff --git a/contrib/addtiffo/CMakeLists.txt b/contrib/addtiffo/CMakeLists.txt
+index 25e62f74..3ddb7b36 100644
+--- a/contrib/addtiffo/CMakeLists.txt
++++ b/contrib/addtiffo/CMakeLists.txt
+@@ -23,7 +23,6 @@
+ # OF THIS SOFTWARE.
+ 
+ add_executable(addtiffo addtiffo.c tif_overview.c tif_ovrcache.c tif_ovrcache.h)
+-set_target_properties(addtiffo PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(addtiffo tiff tiff_port)
+ 
+ # Apply C++ compatibility mode if enabled
+diff --git a/contrib/dbs/CMakeLists.txt b/contrib/dbs/CMakeLists.txt
+index 869c726e..c2d20b25 100644
+--- a/contrib/dbs/CMakeLists.txt
++++ b/contrib/dbs/CMakeLists.txt
+@@ -23,19 +23,15 @@
+ # OF THIS SOFTWARE.
+ 
+ add_executable(tiff-bi tiff-bi.c)
+-set_target_properties(tiff-bi PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff-bi tiff tiff_port)
+ 
+ add_executable(tiff-grayscale tiff-grayscale.c)
+-set_target_properties(tiff-grayscale PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff-grayscale tiff tiff_port ${CMath_LIBRARIES})
+ 
+ add_executable(tiff-palette tiff-palette.c)
+-set_target_properties(tiff-palette PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff-palette tiff tiff_port)
+ 
+ add_executable(tiff-rgb tiff-rgb.c)
+-set_target_properties(tiff-rgb PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff-rgb tiff tiff_port ${CMath_LIBRARIES})
+ 
+ # Apply C++ compatibility mode to all contrib/dbs targets if enabled
+diff --git a/contrib/iptcutil/CMakeLists.txt b/contrib/iptcutil/CMakeLists.txt
+index 165431dd..e8d738d3 100644
+--- a/contrib/iptcutil/CMakeLists.txt
++++ b/contrib/iptcutil/CMakeLists.txt
+@@ -23,7 +23,6 @@
+ # OF THIS SOFTWARE.
+ 
+ add_executable(iptcutil iptcutil.c)
+-set_target_properties(iptcutil PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(iptcutil tiff tiff_port)
+ 
+ # Apply C++ compatibility mode if enabled
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index a3c8f047..683b666d 100755
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -37,102 +37,82 @@ set(TIFF_TOOLS_COMMON_SOURCES
+ 
+ add_executable(fax2ps ../placeholder.h)
+ target_sources(fax2ps PRIVATE fax2ps.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(fax2ps PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(fax2ps PRIVATE tiff tiff_port)
+ 
+ add_executable(fax2tiff ../placeholder.h)
+ target_sources(fax2tiff PRIVATE fax2tiff.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(fax2tiff PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(fax2tiff PRIVATE tiff tiff_port)
+ 
+ add_executable(pal2rgb ../placeholder.h)
+ target_sources(pal2rgb PRIVATE pal2rgb.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(pal2rgb PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(pal2rgb PRIVATE tiff tiff_port)
+ 
+ add_executable(ppm2tiff ../placeholder.h)
+ target_sources(ppm2tiff PRIVATE ppm2tiff.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(ppm2tiff PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(ppm2tiff PRIVATE tiff tiff_port)
+ 
+ add_executable(raw2tiff ../placeholder.h)
+ target_sources(raw2tiff PRIVATE raw2tiff.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(raw2tiff PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(raw2tiff PRIVATE tiff tiff_port ${CMath_LIBRARIES})
+ 
+ add_executable(rgb2ycbcr ../placeholder.h)
+ target_sources(rgb2ycbcr PRIVATE rgb2ycbcr.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(rgb2ycbcr PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(rgb2ycbcr PRIVATE tiff tiff_port)
+ 
+ add_executable(thumbnail ../placeholder.h)
+ target_sources(thumbnail PRIVATE thumbnail.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(thumbnail PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(thumbnail PRIVATE tiff tiff_port ${CMath_LIBRARIES})
+ 
+ add_executable(tiff2bw ../placeholder.h)
+ target_sources(tiff2bw PRIVATE tiff2bw.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiff2bw PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff2bw PRIVATE tiff tiff_port)
+ 
+ add_executable(tiff2pdf ../placeholder.h)
+ target_sources(tiff2pdf PRIVATE tiff2pdf.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiff2pdf PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff2pdf PRIVATE tiff tiff_port)
+ 
+ add_executable(tiff2ps ../placeholder.h)
+ target_sources(tiff2ps PRIVATE tiff2ps.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiff2ps PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff2ps PRIVATE tiff tiff_port ${CMath_LIBRARIES})
+ 
+ add_executable(tiff2rgba ../placeholder.h)
+ target_sources(tiff2rgba PRIVATE tiff2rgba.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiff2rgba PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiff2rgba PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffcmp ../placeholder.h)
+ target_sources(tiffcmp PRIVATE tiffcmp.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffcmp PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffcmp PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffcp ../placeholder.h)
+ target_sources(tiffcp PRIVATE tiffcp.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffcp PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffcp PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffcrop ../placeholder.h)
+ target_sources(tiffcrop PRIVATE tiffcrop.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffcrop PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffcrop PRIVATE tiff tiff_port ${CMath_LIBRARIES})
+ 
+ add_executable(tiffdither ../placeholder.h)
+ target_sources(tiffdither PRIVATE tiffdither.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffdither PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffdither PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffdump ../placeholder.h)
+ target_sources(tiffdump PRIVATE tiffdump.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffdump PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffdump PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffinfo ../placeholder.h)
+ target_sources(tiffinfo PRIVATE tiffinfo.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffinfo PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffinfo PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffmedian ../placeholder.h)
+ target_sources(tiffmedian PRIVATE tiffmedian.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffmedian PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffmedian PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffset ../placeholder.h)
+ target_sources(tiffset PRIVATE tiffset.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffset PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffset PRIVATE tiff tiff_port)
+ 
+ add_executable(tiffsplit ../placeholder.h)
+ target_sources(tiffsplit PRIVATE tiffsplit.c ${MSVC_RESOURCE_FILE})
+-set_target_properties(tiffsplit PROPERTIES LINKER_LANGUAGE CXX)
+ target_link_libraries(tiffsplit PRIVATE tiff tiff_port)
+ 
+ foreach(target tiff2pdf
+@@ -149,7 +129,6 @@ endforeach()
+ if(NOT CMAKE_CROSSCOMPILING)
+   add_executable(tiff_mkg3states ../placeholder.h)
+   target_sources(tiff_mkg3states PRIVATE mkg3states.c ../libtiff/tif_fax3.h)
+-  set_target_properties(tiff_mkg3states PROPERTIES LINKER_LANGUAGE CXX)
+   target_link_libraries(tiff_mkg3states tiff tiff_port)
+ 
+   add_custom_target(tiff_faxtable
+@@ -188,7 +167,6 @@ install(TARGETS ${libtiff_tools}
+ if(OPENGL_SUPPORT)
+   add_executable(tiffgt ../placeholder.h)
+   target_sources(tiffgt PRIVATE tiffgt.c)
+-  set_target_properties(tiffgt PROPERTIES LINKER_LANGUAGE CXX)
+   target_link_libraries(tiffgt PRIVATE tiff tiff_port)
+   target_link_libraries(tiffgt PRIVATE OpenGL::GL GLUT::GLUT)
+ 
+
+-- 
+2.53.0
+
