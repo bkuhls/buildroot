@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-TVHEADEND_VERSION = f95f9342bd03db15c87ad7cfa7b93168e46575af
+TVHEADEND_VERSION = 80f4b3a4fa75ca05324863e9abd8a41ca25cacdc
 TVHEADEND_SITE = $(call github,tvheadend,tvheadend,$(TVHEADEND_VERSION))
 TVHEADEND_LICENSE = GPL-3.0+
 TVHEADEND_LICENSE_FILES = LICENSE.md
